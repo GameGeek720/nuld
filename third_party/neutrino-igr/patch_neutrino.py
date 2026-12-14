@@ -12,13 +12,16 @@ def edit(path, old, new, count=1):
 
 # 1. ee_core <-> loader interface: the IGR settings
 edit("common/include/eecore_config.h",
+     "#define EECORE_CONFIG_H\n",
+     "#define EECORE_CONFIG_H\n#include \"ra_watch.h\"\n")
+edit("common/include/eecore_config.h",
      "    uint32_t mod_checksum_4k[EEC_MOD_CHECKSUM_COUNT];\n} __attribute__((packed, aligned(4)));",
      "    uint32_t mod_checksum_4k[EEC_MOD_CHECKSUM_COUNT];\n\n"
      "    // ORBIT: In Game Reset (0 = off). libpad button masks (PAD_* bits), and the ELF to return to\n"
      "    uint16_t IgrExitCombo;\n    uint16_t IgrOffCombo;\n    char IgrExitPath[64];\n"
      "    uint16_t IgrMenuCombo; // phase 13: opens the in-game menu\n"
      "    // ORBIT phase 16b: achievements telemetry (ra.c), the watch block in module storage; RaMbox NULL = off\n"
-     "    uint32_t *RaWatch;\n    uint32_t RaCount;\n    uint32_t RaBytes;\n    uint8_t *RaMbox;\n"
+     "    uint32_t *RaWatch;\n    uint32_t RaCount;\n    uint32_t RaBytes;\n    uint8_t *RaMbox;\n    struct ra_node *RaNodes;\n    uint32_t RaNodeCount;\n"
      "    // NULD phase 19: titles for the unlock notice, EEC_RA_TITLE bytes each (u32 id, title + NUL)\n"
      "    uint8_t *RaTitles;\n    uint32_t RaTitleCount;\n"
      "    // ORBIT phase 18: the in-game menu's language\n"
@@ -238,11 +241,44 @@ static uint8_t *ra_place(const char *path, irxtab_t *tab, uint8_t *end)
         printf("ORBIT ra: %s has bad entries: no telemetry\n", path);
         return end;
     }
-    end  = (uint8_t *)(list + h->count);
+    end = (uint8_t *)(list + h->count);
+    struct ra_node *nodes = (struct ra_node *)(((uint32_t)end + 3) & ~3);
+    uint32_t nc = 0;
+    int at = sizeof(*h) + 4 * h->count;
+    int nodes_bytes = 0;
+    if (ra_file_len >= at + (int)sizeof(struct ra_node_file)) {
+        struct ra_node_file nf;
+        memcpy(&nf, ra_file + at, sizeof(nf));
+        if ((nf.magic == RA_NODE_MAGIC || nf.magic == RA_NODE_LEGACY_MAGIC) &&
+            nf.count > 0 && nf.count <= RA_NODE_MAX) {
+            uint32_t stride = (nf.magic == RA_NODE_MAGIC) ? 12 : 8;
+            if (ra_file_len >= at + (int)(sizeof(nf) + stride * nf.count) &&
+                h->bytes + nf.count * RA_NODE_PAIR_BYTES <= 1472 - 256) {
+                const uint8_t *src = ra_file + at + sizeof(nf);
+                for (i = 0; i < nf.count; i++) {
+                    nodes[i].scale = 1;
+                    memcpy(&nodes[i], src + i * stride, stride);
+                    if (nf.magic == RA_NODE_LEGACY_MAGIC)
+                        nodes[i].w |= RA_NODE_LEGACY;
+                    uint32_t p = RA_NODE_PARENT(nodes[i].w);
+                    uint32_t fn = RA_NODE_FROM_NODE(nodes[i].w);
+                    uint32_t z = RA_NODE_SIZE(nodes[i].w);
+                    if ((z != 1 && z != 2 && z != 4) || (fn ? p >= i : p >= h->count))
+                        break;
+                }
+                if (i == nf.count) {
+                    nc = nf.count;
+                    nodes_bytes = (int)(sizeof(nf) + stride * nc);
+                    end = (uint8_t *)(nodes + nc);
+                }
+            }
+        }
+    }
+    uint32_t total_bytes = h->bytes + nc * RA_NODE_PAIR_BYTES;
     mbox = (uint8_t *)sys.eecore.ModStorageStart + EEC_MOD_CHECKSUM_COUNT * 4096;
     if (end > mbox)
         mbox = (uint8_t *)(((uint32_t)end + 63) & ~63);
-    memset(mbox, 0, 64 + RA_SNAP_TOTAL_FOR(h->bytes));
+    memset(mbox, 0, 64 + RA_SNAP_TOTAL_FOR(total_bytes));
     for (i = 0; i < (uint32_t)tab->count; i++) {
         char *a = (char *)tab->modules[i].args;
         for (k = 0; a != NULL && k + 13 <= (int)tab->modules[i].arg_len; k++)
@@ -254,18 +290,20 @@ static uint8_t *ra_place(const char *path, irxtab_t *tab, uint8_t *end)
     sys.eecore.RaCount = h->count;
     sys.eecore.RaBytes = h->bytes;
     sys.eecore.RaMbox  = mbox;
+    sys.eecore.RaNodes = nc ? nodes : NULL;
+    sys.eecore.RaNodeCount = nc;
     // NULD phase 19: the launcher's tail of notice titles, {count, "RATL"} last, copied after the snapshot buffer
-    uint8_t *t = mbox + 64 + RA_SNAP_TOTAL_FOR(h->bytes);
+    uint8_t *t = mbox + 64 + RA_SNAP_TOTAL_FOR(total_bytes);
     uint32_t *tail = (uint32_t *)(ra_file + ra_file_len - 8), nt = 0;
     if (!(ra_file_len & 3) && tail[1] == EEC_RA_TITLES_MAGIC && tail[0] <= 128 &&
-        ra_file_len >= (int)(sizeof(*h) + 4 * h->count + 8 + EEC_RA_TITLE * tail[0])) {
+        ra_file_len >= at + nodes_bytes + 8 + (int)(EEC_RA_TITLE * tail[0])) {
         nt = tail[0];
         memcpy(t, (uint8_t *)tail - EEC_RA_TITLE * nt, EEC_RA_TITLE * nt);
     }
     sys.eecore.RaTitles = t;
     sys.eecore.RaTitleCount = nt;
-    printf("ORBIT ra: %u entries (%u bytes) at %p, mailbox %p, %u titles\n", (unsigned)h->count, (unsigned)h->bytes,
-           list, mbox, (unsigned)nt);
+    printf("ORBIT ra: %u entries (%u bytes), %u nodes at %p, mailbox %p, %u titles\n",
+           (unsigned)h->count, (unsigned)h->bytes, (unsigned)nc, list, mbox, (unsigned)nt);
     return t + EEC_RA_TITLE * nt;
 }
 
