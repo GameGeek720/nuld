@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the NULD fork of Neutrino (base: rickgaiser/neutrino dev 7be8de2) into dist/neutrino/.
+# Build the NULD fork of Neutrino (base: ps2max32/neutrino dev 7be8de2) into dist/neutrino/.
 # usage (from Windows): wsl bash /mnt/d/ps2/ps2-launcher/tools/build_neutrino.sh
 #
 # Rebuilt: the loader (neutrino.elf: -igr / -igroff / -igrexit / -igrmenu / -ra options), modules/ee_core.elf (In
@@ -15,7 +15,7 @@ WORK="${WORK:-$HOME/orbit-build}"
 BASE=7be8de2
 mkdir -p "$WORK"
 cd "$WORK"
-[ -d neutrino-dev ] || git clone -q https://github.com/rickgaiser/neutrino.git neutrino-dev
+[ -d neutrino-dev ] || git clone -q https://github.com/ps2max32/neutrino.git neutrino-dev
 cd neutrino-dev
 git checkout -q -- . && git checkout -q "$BASE" && git clean -qfd ee/ee_core ee/loader common iop/raagent iop/udpfs iop/cdvdman_emu
 rm -rf "$WORK/resetspu" && cp -r "$FORK/resetspu" "$WORK/resetspu" # the IGR's SPU2 reset, embedded in ee_core
